@@ -23,7 +23,7 @@ import xgboost as xgb
 # ---------------------------------------------------------------------------
 
 
-def _chunk(booster, tree_offset: int) -> pd.DataFrame:
+def _chunk(booster, tree_offset: int, include_categories: bool) -> pd.DataFrame:
     model = json.loads(booster.save_raw(raw_format="json"))
     trees = model["learner"]["gradient_booster"]["model"]["trees"]
     del model
@@ -41,14 +41,17 @@ def _chunk(booster, tree_offset: int) -> pd.DataFrame:
     cover = cat("sum_hessian", np.float32)
     default_left = cat("default_left", np.bool_)
     is_categorical = cat("split_type", np.int8) == 1
-    # Category codes per categorical split node; only loops over those nodes.
-    categories = np.full(len(left), None, dtype=object)
-    for offset, t in zip(offsets, trees):
-        codes = t["categories"]
-        for node, seg, size in zip(
-            t["categories_nodes"], t["categories_segments"], t["categories_sizes"]
-        ):
-            categories[offset + node] = np.asarray(codes[seg : seg + size], np.int32)
+    if include_categories:
+        # Category codes per categorical split node; only loops over those nodes.
+        categories = np.full(len(left), None, dtype=object)
+        for offset, t in zip(offsets, trees):
+            codes = t["categories"]
+            for node, seg, size in zip(
+                t["categories_nodes"], t["categories_segments"], t["categories_sizes"]
+            ):
+                categories[offset + node] = np.asarray(
+                    codes[seg : seg + size], np.int32
+                )
     del trees
 
     local_tree = np.repeat(np.arange(len(sizes)), sizes)
@@ -68,7 +71,7 @@ def _chunk(booster, tree_offset: int) -> pd.DataFrame:
 
     keep = depth >= 0
     nan = np.float32(np.nan)
-    return pd.DataFrame(
+    df = pd.DataFrame(
         {
             "tree": (local_tree + tree_offset).astype(np.int32)[keep],
             "node": (np.arange(len(left)) - offsets[local_tree]).astype(np.int32)[keep],
@@ -81,8 +84,6 @@ def _chunk(booster, tree_offset: int) -> pd.DataFrame:
             "missing": np.where(default_left, left, right).astype(np.int32)[keep],
             "feature": np.where(is_leaf, -1, feat)[keep],
             "is_categorical": is_categorical[keep],
-            # codes that go to the `right` child (trees_to_dataframe calls it Yes)
-            "categories": categories[keep],
             # split_conditions is not a threshold on categorical nodes
             "split": np.where(is_leaf | is_categorical, nan, sconds)[keep],
             "gain": np.where(is_leaf, nan, gain)[keep],  # loss_chg, compare to gamma
@@ -90,6 +91,10 @@ def _chunk(booster, tree_offset: int) -> pd.DataFrame:
             "leaf_value": np.where(is_leaf, sconds, nan)[keep],
         }
     )
+    if include_categories:
+        # codes that go to the `right` child (trees_to_dataframe calls it Yes)
+        df.insert(df.columns.get_loc("split"), "categories", categories[keep])
+    return df
 
 
 def _category_names(booster):
@@ -101,29 +106,38 @@ def _category_names(booster):
 
 
 def tree_node_stats(
-    booster, rounds_per_chunk: int = 5, category_names: bool = False
+    booster,
+    rounds_per_chunk: int = 5,
+    include_categories: bool = False,
+    category_names: bool = False,
 ) -> pd.DataFrame:
     """One row per reachable node of every tree in ``booster``.
 
     Columns: tree, node, depth, is_leaf, left, right, missing, feature (index),
-    is_categorical, categories, split, gain, cover, leaf_value. Uses compact dtypes
-    (~51 bytes per node, plus the category arrays). Lower ``rounds_per_chunk`` if a
-    single chunk doesn't fit in memory.
+    is_categorical, split, gain, cover, leaf_value, plus categories (before split) if
+    requested. Uses compact dtypes (~44 bytes per node without categories). Lower
+    ``rounds_per_chunk`` if a single chunk doesn't fit in memory.
 
-    On categorical split nodes, ``categories`` holds the categories sent to the
-    ``right`` child (the rest go ``left``; ``trees_to_dataframe`` labels the right
-    child ``Yes`` there), and ``split`` is NaN. It is None on other nodes. By default
-    the categories are the integer codes stored in the model. With
-    ``category_names=True`` they are mapped to the original values via
+    ``split`` is NaN on categorical split nodes. With ``include_categories=True``,
+    ``categories`` holds the categories sent to the ``right`` child on those nodes (the
+    rest go ``left``; ``trees_to_dataframe`` labels the right child ``Yes`` there), and
+    None on other nodes. It is off by default because the sets can be far larger than
+    all the other columns together for high-cardinality features.
+
+    The categories are the integer codes stored in the model. ``category_names=True``
+    (which implies ``include_categories=True``) maps them to the original values via
     ``booster.get_categories``, which needs pyarrow and a model trained on pandas or
     polars categorical columns (XGBoost >= 3.1).
     """
+    include_categories = include_categories or category_names
     names = _category_names(booster) if category_names else None
     parts, tree_offset = [], 0
     n_rounds = booster.num_boosted_rounds()
     for start in range(0, n_rounds, rounds_per_chunk):
         part = _chunk(
-            booster[start : min(start + rounds_per_chunk, n_rounds)], tree_offset
+            booster[start : min(start + rounds_per_chunk, n_rounds)],
+            tree_offset,
+            include_categories,
         )
         tree_offset = int(part["tree"].max()) + 1
         parts.append(part)
@@ -135,7 +149,7 @@ def tree_node_stats(
                 raise ValueError(
                     f"No stored category names for feature {feature}; the model was "
                     "probably not trained on a categorical DataFrame column. Use "
-                    "category_names=False for the codes."
+                    "include_categories=True for the codes."
                 )
         stats.loc[cat_rows, "categories"] = pd.Series(
             [
@@ -230,7 +244,10 @@ def add_gradient_statistics(
 
 
 def get_tree_statistics_fast(
-    model, rounds_per_chunk: int = 5, category_names: bool = False
+    model,
+    rounds_per_chunk: int = 5,
+    include_categories: bool = False,
+    category_names: bool = False,
 ) -> pd.DataFrame:
     """`get_tree_statistics` built on `tree_node_stats` instead of `trees_to_dataframe`.
 
@@ -241,14 +258,22 @@ def get_tree_statistics_fast(
     Args:
         model: a fitted XGBoost sklearn model, or a `xgb.Booster`.
         rounds_per_chunk: passed to `tree_node_stats`; lower it if memory is tight.
-        category_names: passed to `tree_node_stats`; map category codes to values.
+        include_categories: passed to `tree_node_stats`; add the (potentially huge)
+            `categories` column.
+        category_names: passed to `tree_node_stats`; map category codes to values
+            (implies `include_categories`).
 
     Returns:
         pandas DataFrame, see `tree_node_stats` and `add_gradient_statistics`.
     """
     booster = model.get_booster() if hasattr(model, "get_booster") else model
     lam, eta = _lambda_eta(booster)
-    stats = tree_node_stats(booster, rounds_per_chunk, category_names=category_names)
+    stats = tree_node_stats(
+        booster,
+        rounds_per_chunk,
+        include_categories=include_categories,
+        category_names=category_names,
+    )
     return add_gradient_statistics(stats, lam, eta)
 
 

@@ -185,7 +185,6 @@ def test_tree_node_stats_matches_trees_to_dataframe(
         "missing",
         "feature",
         "is_categorical",
-        "categories",
         "split",
         "gain",
         "cover",
@@ -214,7 +213,8 @@ def test_tree_node_stats_matches_trees_to_dataframe(
     assert (stats.loc[leaf, ["left", "right", "missing"]] == -1).all().all()
     # numeric-only model: no categorical splits
     assert not stats["is_categorical"].any()
-    assert stats["categories"].isna().all()
+    with_cats = ta.tree_node_stats(booster, include_categories=True)
+    assert with_cats["categories"].isna().all()
 
 
 # ---------------------------------------------------------------------------
@@ -264,7 +264,9 @@ def test_tree_node_stats_categorical_matches_trees_to_dataframe(
     categorical_classifier, rounds_per_chunk
 ):
     booster = categorical_classifier.get_booster()
-    stats = ta.tree_node_stats(booster, rounds_per_chunk=rounds_per_chunk)
+    stats = ta.tree_node_stats(
+        booster, rounds_per_chunk=rounds_per_chunk, include_categories=True
+    )
     stats = stats.sort_values(["tree", "node"]).reset_index(drop=True)
     ref = booster.trees_to_dataframe().sort_values(["Tree", "Node"])
     ref = ref.reset_index(drop=True)
@@ -286,12 +288,27 @@ def test_tree_node_stats_categorical_matches_trees_to_dataframe(
     assert (stats["missing"][is_cat].to_numpy() == child("Missing")).all()
 
 
+@pytest.mark.parametrize("func", [ta.tree_node_stats, ta.get_tree_statistics_fast])
+def test_categories_are_opt_in(categorical_classifier, func):
+    booster = categorical_classifier.get_booster()
+    default = func(booster)
+    with_cats = func(booster, include_categories=True)
+
+    assert "categories" not in default.columns
+    assert default["is_categorical"].any()
+    assert with_cats.columns.get_loc("categories") == (
+        with_cats.columns.get_loc("split") - 1
+    )
+    # leaving the categories out changes nothing else
+    pd.testing.assert_frame_equal(default, with_cats.drop(columns="categories"))
+
+
 @pytest.mark.parametrize(
     "fixture", ["categorical_classifier", "polars_categorical_classifier"]
 )
 def test_tree_node_stats_category_names(request, fixture):
     booster = request.getfixturevalue(fixture).get_booster()
-    codes = ta.tree_node_stats(booster)
+    codes = ta.tree_node_stats(booster, include_categories=True)
     named = ta.tree_node_stats(booster, rounds_per_chunk=1, category_names=True)
 
     is_cat = codes["is_categorical"]
@@ -318,8 +335,9 @@ def test_tree_node_stats_category_names_unavailable():
     params = {"tree_method": "hist", "max_cat_to_onehot": 1, "max_depth": 2}
     booster = xgb.train(params, dtrain, num_boost_round=2)
 
-    stats = ta.tree_node_stats(booster)
+    stats = ta.tree_node_stats(booster, include_categories=True)
     assert stats["is_categorical"].any()
+    assert stats.loc[stats["is_categorical"], "categories"].notna().all()
     with pytest.raises(ValueError, match="No stored category names"):
         ta.tree_node_stats(booster, category_names=True)
 

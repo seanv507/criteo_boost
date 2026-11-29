@@ -156,22 +156,27 @@ merged into `tree_analysis.py`. What that session established:
 - **What `tree_node_stats` does differently.** It slices the booster
   (`booster[a:b]`, `rounds_per_chunk` rounds at a time) and reads the raw JSON node
   arrays with numpy. It computes depth breadth-first for all trees at once and uses
-  compact dtypes (about 51 B per node, plus arrays on categorical nodes). Columns:
+  compact dtypes (about 44 B per node without `categories`). Columns:
   `tree, node, depth, is_leaf, left, right, missing` (child node ids within the tree,
   −1 on leaves; `missing` is the default-direction child, from the JSON `default_left`
-  flag), `feature` (an index, not a name), `is_categorical, categories, split, gain,
-  cover, leaf_value`. On the depth-60 test it ran
+  flag), `feature` (an index, not a name), `is_categorical, split, gain, cover,
+  leaf_value`, plus `categories` (before `split`) if requested. On the depth-60 test it ran
   in 2.7 s against 8.6 s for `trees_to_dataframe`, with identical results. If even that
   is too much memory, reduce each chunk to per-depth summaries instead of keeping rows.
 - **Categorical splits (checked in this repo, xgboost 3.3.0).** On categorical split
   nodes (`is_categorical`), `categories` holds the integer codes sent to the **right**
-  child; the rest go left. It is read from the JSON `categories_nodes/segments/sizes`
+  child; the rest go left. It's off by default (`include_categories=False`, on both
+  `tree_node_stats` and `get_tree_statistics_fast`): on a 544k-node Criteo model it held
+  4.2 billion codes, 9.44 GB of a 9.47 GB parquet file. The option doesn't avoid parsing
+  the codes, since `json.loads` still reads each chunk's full category list, so use a
+  small `rounds_per_chunk` if that runs out of memory. The column is built from the JSON
+  `categories_nodes/segments/sizes`
   arrays. `split` is NaN there, because the raw `split_conditions` is junk (about
   `1e-45`). `trees_to_dataframe()` swaps the labels on these nodes: its `Yes` is the
   right (in-set) child. `left`/`right` stay JSON-native, but `add_gradient_statistics`'
   `Metric_Yes`/`Metric_No` follow the `trees_to_dataframe` convention, so they match
-  `get_tree_statistics`. `category_names=True` (on `tree_node_stats` and
-  `get_tree_statistics_fast`) maps codes to values via
+  `get_tree_statistics`. `category_names=True` (same two functions, implies
+  `include_categories=True`) maps codes to values via
   `booster.get_categories(export_to_arrow=True)`. That works for models trained on pandas
   or polars `Enum` categoricals; numpy-trained models have no stored names and raise
   `ValueError`.
