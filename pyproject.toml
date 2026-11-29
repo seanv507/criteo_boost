@@ -13,7 +13,7 @@ dependencies = [
     "lightgbm>=4.6.0",
     "pandas>=3.0.3",
     "polars>=2",
-    "cudf-polars-cu13",
+    "cudf-polars-cu13>=26.12.0a0,<=26.12",
     "pyarrow>=24.0.0",
     "scikit-learn>=1.9.0",
     "wandb>=0.31",
@@ -32,6 +32,50 @@ dev = [
     "pytest>=9.1.1",
     "ruff>=0.16.8",
 ]
+
+# RAPIDS nightly: stable cudf-polars doesn't support polars 2 yet (26.10 needs <1.45),
+# and without a lower bound uv falls back to an empty 0.0.0a0 placeholder on PyPI.
+# RAPIDS packages pin each other to nightly builds, so cudf-polars' indirect RAPIDS
+# dependencies are listed too: the constraints allow their pre-releases, and
+# [tool.uv.sources] fetches them from the nightly index. The index is explicit, so
+# everything else still comes from PyPI.
+[tool.uv]
+constraint-dependencies = [
+    # keep the CUDA toolkit no newer than the driver (13.2)
+    "cuda-toolkit==13.2.*",
+    "cudf-streaming-cu13>=26.12.0a0,<=26.12",
+    "kvikio-cu13>=26.12.0a0,<=26.12",
+    "libcudf-cu13>=26.12.0a0,<=26.12",
+    "libcudf-streaming-cu13>=26.12.0a0,<=26.12",
+    "libkvikio-cu13>=26.12.0a0,<=26.12",
+    "librapidsmpf-cu13>=26.12.0a0,<=26.12",
+    "librmm-cu13>=26.12.0a0,<=26.12",
+    "pylibcudf-cu13>=26.12.0a0,<=26.12",
+    "rapidsmpf-cu13>=26.12.0a0,<=26.12",
+    "rmm-cu13>=26.12.0a0,<=26.12",
+    "libucxx-cu13>=0.0.0a0",
+    "ucxx-cu13>=0.0.0a0",
+]
+
+[[tool.uv.index]]
+name = "rapids-nightly"
+url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple"
+explicit = true
+
+[tool.uv.sources]
+cudf-polars-cu13 = { index = "rapids-nightly" }
+cudf-streaming-cu13 = { index = "rapids-nightly" }
+kvikio-cu13 = { index = "rapids-nightly" }
+libcudf-cu13 = { index = "rapids-nightly" }
+libcudf-streaming-cu13 = { index = "rapids-nightly" }
+libkvikio-cu13 = { index = "rapids-nightly" }
+librapidsmpf-cu13 = { index = "rapids-nightly" }
+librmm-cu13 = { index = "rapids-nightly" }
+libucxx-cu13 = { index = "rapids-nightly" }
+pylibcudf-cu13 = { index = "rapids-nightly" }
+rapidsmpf-cu13 = { index = "rapids-nightly" }
+rmm-cu13 = { index = "rapids-nightly" }
+ucxx-cu13 = { index = "rapids-nightly" }
 
 [tool.pytest.ini_options]
 # criteo_functions.py / tree_analysis.py are top-level modules, not an installed package
