@@ -3,8 +3,11 @@ from pathlib import Path
 
 import polars as pl
 import pytest
+from polars.testing import assert_frame_equal
 
 import criteo_functions as cf
+
+COUNT_COLS = [f"{col}_count" for col in cf.CAT_COLS]
 
 # ---------------------------------------------------------------------------
 # create_ctr
@@ -164,7 +167,7 @@ def test_encode_cats_joins_and_fills_unmatched_with_zero():
     assert set(out.columns) == {"C1", "Label"}
     assert out["C1"].dtype == pl.Float64
     assert out["C1"].to_list() == pytest.approx([-0.2, 0.0, 0.1])
-    # row order is not preserved by the join, so check the label alignment too
+    # the sort above reorders rows, so check the labels moved with them
     assert out["Label"].to_list() == [0, 1, 1]
 
 
@@ -177,6 +180,40 @@ def test_encode_cats_multiple_columns():
     out = cf.encode_cats(df, cat_encode, ["C1", "C2"]).collect()
     assert out["C1"].to_list() == [0.5]
     assert out["C2"].to_list() == [-0.5]
+
+
+# ---------------------------------------------------------------------------
+# add_cat_counts
+# ---------------------------------------------------------------------------
+
+
+def test_add_cat_counts_uses_fitted_counts_and_zero_for_rare_or_unseen():
+    train = pl.LazyFrame(
+        {
+            "C1": ["a", "a", "a", "b", "b", "rare1", "rare2"],
+            "C2": ["x", "x", "x", "x", "y", "y", "z"],
+            "Label": [1, 0, 1, 0, 1, 0, 1],
+        }
+    )
+    cat_encode, _ = cf.calc_cat_encode(train, ["C1", "C2"], cutoff=2, pseudo_count=0)
+    # the pooled "rest" row (null category, count 2) must not be used as a count
+    assert cat_encode["C1"].filter(pl.col("C1").is_null())["count"].to_list() == [2]
+
+    valid = pl.DataFrame(
+        {
+            "C1": ["unseen", "b", "rare1", "a", None],
+            "C2": ["y", "z", "x", "unseen", "x"],
+            "Label": [0, 1, 0, 1, 0],
+        }
+    )
+    out = cf.add_cat_counts(valid.lazy(), cat_encode, ["C1", "C2"]).collect()
+
+    # original columns and row order are unchanged
+    assert out.select(valid.columns).equals(valid)
+    assert out.columns == valid.columns + ["C1_count", "C2_count"]
+    assert out["C1_count"].to_list() == [0, 2, 0, 3, 0]
+    assert out["C2_count"].to_list() == [2, 0, 4, 0, 4]
+    assert out["C1_count"].dtype.is_integer()
 
 
 # ---------------------------------------------------------------------------
@@ -210,6 +247,15 @@ def test_create_enums_orders_by_count_and_appends_rare():
     assert isinstance(enums["C1"], pl.Enum)
     # null "rest" row dropped, most frequent first, "rare" last
     assert enums["C1"].categories.to_list() == ["b", "a", "rare"]
+
+
+@pytest.mark.parametrize("cats", [["b", "c", "a", "top"], ["top", "a", "c", "b"]])
+def test_create_enums_breaks_count_ties_by_category_name(cats):
+    # the row order of the fitted table is arbitrary, so it must not affect the enum
+    counts = {"top": 9, "a": 5, "b": 5, "c": 5}
+    cat_encode = {"C1": pl.DataFrame({"C1": cats, "count": [counts[c] for c in cats]})}
+    enums = cf.create_enums(cat_encode)
+    assert enums["C1"].categories.to_list() == ["top", "a", "b", "c", "rare"]
 
 
 def test_cast_enums_casts_columns():
@@ -251,6 +297,26 @@ def test_get_data_xy_works_without_row_column():
     assert data_y.to_list() == [1]
 
 
+def test_get_data_xy_keeps_labels_aligned_when_row_order_is_unstable():
+    # joins may return rows in a different order on every collect; simulate that
+    # by reversing the rows on every second one
+    n_collects = 0
+
+    def unstable_order(df):
+        nonlocal n_collects
+        n_collects += 1
+        return df.reverse() if n_collects % 2 == 0 else df
+
+    df = pl.LazyFrame({"id": [0, 1, 2, 3], "Label": [0, 0, 1, 1]}).map_batches(
+        unstable_order,
+        projection_pushdown=False,
+    )
+    data_X, data_y = cf.get_data_XY(df)
+
+    labels = dict(zip(data_X["id"].to_list(), data_y.to_list(), strict=True))
+    assert labels == {0: 0, 1: 0, 2: 1, 3: 1}
+
+
 # ---------------------------------------------------------------------------
 # select_inputs
 # ---------------------------------------------------------------------------
@@ -280,10 +346,31 @@ def test_select_inputs_groups_and_names(inputs, expected):
 
 
 @pytest.mark.parametrize("inputs", ["all", None, "ints,all"])
-def test_select_inputs_all_keeps_every_column(inputs):
+def test_select_inputs_all_keeps_every_original_column(inputs):
     frames = _model_frames()
     out = cf.select_inputs(frames, inputs)
     assert [df.columns for df in out] == [df.columns for df in frames]
+
+
+@pytest.mark.parametrize(
+    ("inputs", "expected"),
+    [
+        ("counts", COUNT_COLS),
+        ("ints,counts", cf.INTS + COUNT_COLS),
+        ("all, counts", cf.INTS + cf.CAT_COLS + COUNT_COLS),
+        ("all,C1_count", cf.INTS + cf.CAT_COLS + ["C1_count"]),
+        # "all" is only the original columns, even when there are count columns
+        ("all", cf.INTS + cf.CAT_COLS),
+        (None, cf.INTS + cf.CAT_COLS),
+    ],
+)
+def test_select_inputs_with_count_columns(inputs, expected):
+    frames = [
+        df.with_columns(pl.lit(1).alias(col) for col in COUNT_COLS)
+        for df in _model_frames()
+    ]
+    for df in cf.select_inputs(frames, inputs):
+        assert df.columns == expected
 
 
 def test_select_inputs_works_on_tuple_of_lazyframes():
@@ -568,3 +655,36 @@ def test_get_data_enum_encoding(patched_load_data):
     assert all(isinstance(train_X[col].dtype, pl.Enum) for col in cf.CAT_COLS)
     # the null injected into C1 is filled as "missing" before encoding
     assert "missing" in train_X["C1"].to_list()
+
+
+@pytest.mark.parametrize("cat_order", ["target", "tree"])
+def test_get_data_adds_train_counts_when_inputs_include_them(
+    patched_load_data, cat_order
+):
+    config = {
+        "sample_every": 1,
+        "cat_cutoff": 2,
+        "cat_pseudo_count": 1,
+        "cat_order": cat_order,
+    }
+    without = cf.get_data(config | {"inputs": "all"}, Path("some/dir"))
+    with_counts = cf.get_data(config | {"inputs": "all, counts"}, Path("some/dir"))
+
+    _check_shapes(without)
+    for (X_base, y_base), (X, y) in zip(without, with_counts, strict=True):
+        assert set(X.columns) == EXPECTED_COLS | set(COUNT_COLS)
+        # the existing features (including enum order) and labels are the same as
+        # without counts
+        assert_frame_equal(X.select(X_base.columns), X_base)
+        assert y.equals(y_base)
+
+    # train C1 is [None, v2, v0, v1, v2, v0], so with cutoff 2 "missing" and v1
+    # are rare; valid and test C1 are [None, v2, v0] and [None, v2]
+    counts = [X["C1_count"].to_list() for X, _ in with_counts]
+    assert counts == [[0, 2, 2, 0, 2, 2], [0, 2, 2], [0, 2]]
+
+
+def test_get_data_adds_only_the_requested_count_columns(patched_load_data):
+    config = {"sample_every": 1, "cat_cutoff": 1, "inputs": "ints,C3_count"}
+    for X, _ in cf.get_data(config, Path("some/dir")):
+        assert set(X.columns) == EXPECTED_COLS | {"C3_count"}

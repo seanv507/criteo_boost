@@ -9,7 +9,6 @@ import polars as pl
 import requests
 import xgboost as xgb
 import yaml
-from polars import selectors as cs
 from wandb.integration.xgboost import WandbCallback
 
 import wandb
@@ -66,6 +65,9 @@ def get_data(config, data_dir):
     add missing category
     encode categoricals: target encoding if config['cat_order'] == 'target',
     otherwise merge categories below config['cat_cutoff'] into "rare" and cast to enums
+    add the train count columns named by config['inputs'] (default "all", which has
+    none; e.g. "all,counts"), see add_cat_counts. Other columns are all kept here:
+    use select_inputs to restrict them
     split into X and y
 
     config['cat_pseudo_count'] is only required for target encoding; the enum path
@@ -81,6 +83,13 @@ def get_data(config, data_dir):
     cat_encode, _gm = calc_cat_encode(
         datasets[0], CAT_COLS, config["cat_cutoff"], pseudo_count
     )
+
+    input_cols = parse_inputs(config.get("inputs"))
+    count_cats = [cat for cat in CAT_COLS if f"{cat}_count" in input_cols]
+    if count_cats:
+        # must come before the encoding below, which replaces the original categories
+        for i_dataset, dataset in enumerate(datasets):
+            datasets[i_dataset] = add_cat_counts(dataset, cat_encode, count_cats)
 
     if target_encode:
         for i_dataset, dataset in enumerate(datasets):
@@ -222,7 +231,8 @@ def merge_rare(df, cat_encode):
 def create_enums(cat_encode):
     enums = {}
     for cat, cat_df in cat_encode.items():
-        cat_df = cat_df.drop_nulls(cat).sort("count", descending=True)
+        # break ties by name, so the category codes are the same on every run
+        cat_df = cat_df.drop_nulls(cat).sort(["count", cat], descending=[True, False])
         enums[cat] = pl.Enum(
             cat_df.get_column(cat).to_list() + ["rare"]
         )  # missing already there
@@ -234,36 +244,71 @@ def cast_enums(df, enums):
     return df
 
 
+def join_cat_values(df, cat_encode, cat_cols, value_col, suffix):
+    """Add a `{cat}{suffix}` column with the fitted `value_col` of each row's category.
+
+    Left-joins each column in `cat_cols` against its table from `cat_encode`, keeping
+    the row order of `df`. Categories not in the table (rare, unseen or null) get 0;
+    the pooled "rest" row has a null category, so it never matches.
+
+    Args:
+        df: LazyFrame containing `cat_cols` columns, not yet encoded.
+        cat_encode: dict mapping column name to its encoding DataFrame, as produced
+            by `calc_cat_encode`.
+        cat_cols: list of categorical column names to look up.
+        value_col: column of the encoding DataFrames to add, e.g. "count".
+        suffix: appended to each column name to name the added column.
+
+    Returns:
+        LazyFrame with the original columns plus one added column per `cat_cols`.
+    """
+    for cat in cat_cols:
+        values = (
+            cat_encode[cat]
+            .lazy()
+            .select(cat, pl.col(value_col).alias(f"{cat}{suffix}"))
+        )
+        df = df.join(values, how="left", on=cat, maintain_order="left")
+    return df.with_columns(pl.col([f"{cat}{suffix}" for cat in cat_cols]).fill_null(0))
+
+
 def encode_cats(df, cat_encode, cat_cols):
     """Replace each categorical column in `cat_cols` with its target-encoded value.
 
-    Left-joins each column in `cat_cols` against its encoding table from `cat_encode`
-    (as produced by `calc_cat_encode`), drops the original column, and fills any
-    unmatched (missing) encodings with 0.
+    The value is `ctr_smooth_diff`, or 0 (the global mean) for categories not in
+    `cat_encode`. See `join_cat_values`.
 
     Args:
         df: LazyFrame containing `cat_cols` columns.
-        cat_encode: dict mapping column name to its encoding DataFrame, keyed by
-            `col` with a `{col}_encode` value column.
+        cat_encode: dict mapping column name to its encoding DataFrame, as produced
+            by `calc_cat_encode`.
         cat_cols: list of categorical column names to encode.
 
     Returns:
         LazyFrame with each `cat` column's values replaced by its encoding (same
         column name).
     """
-    for cat in cat_cols:
-        df = df.join(
-            cat_encode[cat]
-            .lazy()
-            .rename({"ctr_smooth_diff": f"{cat}_encode"})
-            .select([cat, f"{cat}_encode"]),
-            how="left",
-            on=cat,
-        ).drop(cat)
-    df = df.with_columns(cs.ends_with("_encode").fill_null(0)).rename(
-        {f"{cat}_encode": cat for cat in cat_cols}
-    )
-    return df
+    df = join_cat_values(df, cat_encode, cat_cols, "ctr_smooth_diff", "_encode")
+    return df.drop(cat_cols).rename({f"{cat}_encode": cat for cat in cat_cols})
+
+
+def add_cat_counts(df, cat_encode, cat_cols):
+    """Add each category's training-set row count as a `{cat}_count` column.
+
+    Fit `cat_encode` on train and apply it to train, valid and test, before
+    `encode_cats` or `merge_rare`/`cast_enums` replace the original categories. A
+    count of 0 means the category had fewer than `cutoff` rows in train (or none).
+
+    Args:
+        df: LazyFrame containing `cat_cols` columns, not yet encoded.
+        cat_encode: dict mapping column name to its encoding DataFrame, as produced
+            by `calc_cat_encode`.
+        cat_cols: list of categorical column names to add counts for.
+
+    Returns:
+        LazyFrame with the original columns plus the count columns.
+    """
+    return join_cat_values(df, cat_encode, cat_cols, "count", "_count")
 
 
 def build_categorical_enums(
@@ -295,40 +340,60 @@ def build_categorical_enums(
 
 
 def get_data_XY(data):
-    """prepare training data: X is every column except Row/Label, y is Label"""
-    data_X = data.drop(["Row", "Label"], strict=False).collect()
-    data_y = data.select("Label").collect().to_series()
-    return data_X, data_y
+    """prepare training data: X is every column except Row/Label, y is Label
+
+    X and y must come from the same collect: row order can differ between collects
+    (e.g. after a join), which would pair rows with the wrong labels.
+    """
+    data = data.drop("Row", strict=False).collect()
+    return data.drop("Label"), data.get_column("Label")
 
 
-INPUT_GROUPS = {"ints": INTS, "cats": CAT_COLS}
+INPUT_GROUPS = {
+    "ints": INTS,
+    "cats": CAT_COLS,
+    "all": INTS + CAT_COLS,  # the original columns only, so not the counts
+    "counts": [f"{cat}_count" for cat in CAT_COLS],
+}
+
+
+def parse_inputs(inputs="all"):
+    """Expand an `inputs` spec into a list of column names.
+
+    `inputs` is a comma-separated string of tokens, each either a group name
+    (`ints` = I1-I13, `cats` = C1-C26, `all` = ints and cats, `counts` =
+    C1_count-C26_count) or an exact column name, e.g. "ints,C1,C5" or "all,counts".
+    Columns keep the order given, without duplicates.
+
+    Args:
+        inputs: column spec string; None means "all".
+
+    Returns:
+        List of column names.
+    """
+    if inputs is None:
+        inputs = "all"
+    tokens = [token.strip() for token in inputs.split(",") if token.strip()]
+    if not tokens:
+        raise ValueError(f"inputs {inputs!r} selects no columns")
+    cols = []
+    for token in tokens:
+        cols.extend(INPUT_GROUPS.get(token, [token]))
+    return list(dict.fromkeys(cols))
 
 
 def select_inputs(dfs, inputs="all"):
     """Select the model input columns named by `inputs` from each frame in `dfs`.
 
-    `inputs` is a comma-separated string of tokens, each either a group name
-    (`ints` = I1-I13, `cats` = C1-C26, `all` = every column) or an exact column
-    name, e.g. "ints,C1,C5". Columns keep the order given, without duplicates.
-
     Args:
-        dfs: sequence of (Lazy)Frames, e.g. (train_X, valid_X, test_X).
-        inputs: column spec string; None or "all" keeps every column.
+        dfs: sequence of (Lazy)Frames, e.g. (train_X, valid_X, test_X). Count columns
+            are only there if `get_data` was given the same `inputs` in its config.
+        inputs: column spec string, see `parse_inputs`.
 
     Returns:
         List of frames with only the selected columns.
     """
-    if inputs is None:
-        return list(dfs)
-    tokens = [token.strip() for token in inputs.split(",") if token.strip()]
-    if not tokens:
-        raise ValueError(f"inputs {inputs!r} selects no columns")
-    if "all" in tokens:
-        return list(dfs)
-    cols = []
-    for token in tokens:
-        cols.extend(INPUT_GROUPS.get(token, [token]))
-    cols = list(dict.fromkeys(cols))
+    cols = parse_inputs(inputs)
     return [df.select(cols) for df in dfs]
 
 
@@ -433,7 +498,7 @@ def train():
     config["cat_cutoff"] = 10
     config["reg_lambda"] = 10
 
-    config["inputs"] = "all"  # see select_inputs, e.g. "ints", "cats", "ints,C1"
+    config["inputs"] = "all"  # see parse_inputs, e.g. "ints", "ints,C1", "all,counts"
 
     config["enable_categorical"] = config["cat_order"] in ["node", "tree", "ohe"]
 

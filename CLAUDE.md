@@ -81,6 +81,22 @@ low-count categories toward the global mean. How that's used depends on
   categories to `"rare"` and `create_enums`/`cast_enums` cast columns to `pl.Enum`, for
   XGBoost's native categorical support (`enable_categorical`).
 
+When `config['inputs']` names count columns (e.g. `"all,counts"` or `"ints,C1_count"`;
+works with any `cat_order`), `get_data` uses `add_cat_counts` to add those categories'
+train counts as `C1_count`-`C26_count`, next to the encoded categoricals. There is no
+separate on/off flag, and only the requested count columns are built. It reuses the `count` column of the `calc_cat_encode`
+tables and shares its left join (`join_cat_values`) with `encode_cats`. It must run
+before the categoricals are encoded, since the join needs the original strings. A count
+of 0 means fewer than `cat_cutoff` train rows, or unseen; the pooled "rest" count is
+deliberately not used, because it would make rare categories look very common. Counts
+come from the sampled train set, so they scale with `sample_every`.
+
+`get_data_XY` must take X and y from a single `collect()`. Polars joins don't guarantee
+row order, so separate collects can pair rows with the wrong labels. Before this was
+fixed, target encoding under polars 2.0.0 gave effectively shuffled labels (checked on
+real data), so treat target-encoding results from before the fix as suspect.
+`join_cat_values` also uses `maintain_order="left"` to keep row order reproducible.
+
 **Data location is external**, and not fully unified across the codebase.
 `load_data()`/`get_data()` take a required `data_dir` (`Path`); callers get it from
 `get_data_dir()`, which returns `~/projects/data/Criteo` if it exists, else
@@ -199,7 +215,8 @@ run via `wandb.sweep(...)` + `wandb.agent(sweep_id, train)`, either interactivel
 hyperparameters, strips non-XGBoost keys (`sample_every`, `cat_cutoff`,
 `cat_pseudo_count`, `inputs`, and `cat_order` unless it's `node`/`tree`), restricts
 the feature matrices to `config["inputs"]` via `select_inputs` (comma-separated
-tokens: `ints`, `cats`, `all`, or exact column names, e.g. `"ints,C1,C5"`; default
+tokens, expanded by `parse_inputs`: `ints`, `cats`, `counts`, `all` = `ints,cats`
+without the counts so it matches older runs, or exact column names, e.g. `"ints,C1,C5"`; default
 `"all"`), and fits an `XGBClassifier` with `WandbCallback`. `wandb_report.ipynb`'s
 `get_project_sweep_ids()` queries the wandb API for every sweep across all projects
 under that entity, and `wandb_workspaces` is used there to build/publish Report pages
