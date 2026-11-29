@@ -43,6 +43,28 @@ export WANDB_SWEEP_CONFIG="$(cat sweep.yaml)"   # multiline YAML sweep config
 uv run python criteo_functions.py
 ```
 
+**GPU polars** (`lf.collect(engine="gpu")`) uses `cudf-polars-cu13` 26.12 nightlies,
+because stable 26.10 doesn't support polars 2. It needs a CUDA 13 driver; the CUDA
+toolkit is constrained to 13.2 (`nvidia-nvjitlink` still resolves to 13.5). The RAPIDS
+packages come from an explicit uv index, and their indirect dependencies have to be
+listed in both `constraint-dependencies` and `[tool.uv.sources]` (see the comments in
+`pyproject.toml`).
+- `get_data`, and so `train()`, uses the GPU by default; set
+  `config["polars_engine"] = "cpu"` to turn it off. Queries go through
+  `collect_frames`, which warns and reruns on the CPU if the GPU fails (out of memory,
+  unsupported operations, no GPU). `pl.collect_all` doesn't support the GPU engine.
+- Don't replace `gpu_engine()` with plain `engine="gpu"` in training code: the default
+  engine keeps a memory pool (2.7 of 4 GB on an RTX 2050) that XGBoost then can't use.
+- Enum casts don't run on the GPU, so for the enum modes the final `get_data_XY`
+  collect always falls back to the CPU. Only the category statistics use the GPU.
+- With plain `engine="gpu"`, unsupported queries fall back to the CPU silently. To check
+  that a query runs on the GPU, use `engine=pl.GPUEngine(raise_on_fail=True)`.
+- `uv.lock` pins exact nightly builds. If one is no longer on the index, `uv sync`
+  fails on new machines. Update the locked builds together with `uv lock --upgrade-package
+  <name>`, repeating the option for every package in `[tool.uv.sources]`, then retest.
+- When a stable release supports polars 2, switch to it and remove the RAPIDS entries
+  from `[tool.uv]`, the index and `[tool.uv.sources]`.
+
 To build the custom GPU-enabled XGBoost fork used for some experiments
 (`seanv507/xgboost`), see `xgboost_build.md` (clone recursively, `uv pip install -e .`
 in `python-package/`, then `cmake -GNinja` + `ninja` for the C++ side).
@@ -213,7 +235,7 @@ run via `wandb.sweep(...)` + `wandb.agent(sweep_id, train)`, either interactivel
 `train()` (in `criteo_functions.py`) is the sweep entry point: it builds a base config
 (GPU `hist`, `cat_order="tree"`, etc.), lets `wandb.config` override it with the sweep's
 hyperparameters, strips non-XGBoost keys (`sample_every`, `cat_cutoff`,
-`cat_pseudo_count`, `inputs`, and `cat_order` unless it's `node`/`tree`), restricts
+`cat_pseudo_count`, `inputs`, `polars_engine`, and `cat_order` unless it's `node`/`tree`), restricts
 the feature matrices to `config["inputs"]` via `select_inputs` (comma-separated
 tokens, expanded by `parse_inputs`: `ints`, `cats`, `counts`, `all` = `ints,cats`
 without the counts so it matches older runs, or exact column names, e.g. `"ints,C1,C5"`; default

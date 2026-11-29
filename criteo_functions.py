@@ -3,6 +3,7 @@
 import functools
 import operator
 import os
+import warnings
 from pathlib import Path
 
 import polars as pl
@@ -24,6 +25,61 @@ def get_data_dir():
     if not path.exists():
         path = Path("/workspace/data/Criteo")
     return path
+
+
+@functools.cache
+def gpu_engine():
+    """GPU engine that frees its memory after each query, so XGBoost can use it.
+
+    The polars default engine keeps a large memory pool for the rest of the process
+    (2.7 of 4 GB on an RTX 2050). Using unpooled memory with the in-memory executor
+    keeps almost nothing. The streaming executor still holds on to memory, even when
+    unpooled.
+
+    raise_on_fail lets collect_frames report queries the GPU can't run, rather than
+    polars silently using the CPU.
+    """
+    import rmm  # only installed along with cudf-polars
+
+    return pl.GPUEngine(
+        memory_resource=rmm.mr.CudaMemoryResource(),
+        executor="in-memory",
+        raise_on_fail=True,
+    )
+
+
+def collect_frames(dfs, engine="cpu"):
+    """Collect LazyFrames on the CPU, or on the GPU with a fallback to the CPU.
+
+    If the GPU run fails (e.g. out of memory, an unsupported operation or no GPU), it
+    warns and collects all of `dfs` on the CPU. An error in a query itself is raised
+    by that CPU run.
+
+    Args:
+        dfs: list of LazyFrames.
+        engine: "gpu" or "cpu".
+
+    Returns:
+        List of DataFrames.
+    """
+    if engine not in ("gpu", "cpu"):
+        raise ValueError(f"polars engine must be 'gpu' or 'cpu', not {engine!r}")
+    if engine == "gpu":
+        try:
+            # pl.collect_all doesn't support the GPU engine
+            return [df.collect(engine=gpu_engine()) for df in dfs]
+        except (
+            MemoryError,
+            ImportError,
+            RuntimeError,  # e.g. no CUDA device
+            pl.exceptions.ComputeError,  # e.g. unsupported operations
+        ) as e:
+            warnings.warn(
+                f"polars GPU query failed, using the CPU: {type(e).__name__}: {e}",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+    return pl.collect_all(dfs)
 
 
 def create_ctr(df, cols):
@@ -72,7 +128,10 @@ def get_data(config, data_dir):
 
     config['cat_pseudo_count'] is only required for target encoding; the enum path
     only uses category counts, so it defaults to 0 there.
+
+    config['polars_engine'] is "gpu" (default) or "cpu", see collect_frames
     """
+    engine = config.get("polars_engine", "gpu")
     target_encode = config.get("cat_order") == "target"
     pseudo_count = config["cat_pseudo_count"] if target_encode else 0
 
@@ -81,7 +140,7 @@ def get_data(config, data_dir):
     for i_dataset, dataset in enumerate(datasets):
         datasets[i_dataset] = fill_missing(dataset, CAT_COLS, "missing")
     cat_encode, _gm = calc_cat_encode(
-        datasets[0], CAT_COLS, config["cat_cutoff"], pseudo_count
+        datasets[0], CAT_COLS, config["cat_cutoff"], pseudo_count, engine
     )
 
     input_cols = parse_inputs(config.get("inputs"))
@@ -99,7 +158,7 @@ def get_data(config, data_dir):
         for i_dataset, dataset in enumerate(datasets):
             datasets[i_dataset] = cast_enums(merge_rare(dataset, cat_encode), enums)
     for i_dataset, dataset in enumerate(datasets):
-        datasets[i_dataset] = get_data_XY(dataset)
+        datasets[i_dataset] = get_data_XY(dataset, engine)
     train, valid, test = datasets
     return train, valid, test
 
@@ -140,7 +199,7 @@ def fill_missing(df, cols, missing_val="missing"):
     return df
 
 
-def calc_cat_encode(df, cat_cols, cutoff, pseudo_count):
+def calc_cat_encode(df, cat_cols, cutoff, pseudo_count, engine="cpu"):
     """Fit a smoothed target-CTR encoding for each categorical column in `cat_cols`.
 
     Calls `calc_cat_smooth_ctr` per column with `cutoff` and `pseudo_count`, and
@@ -151,6 +210,7 @@ def calc_cat_encode(df, cat_cols, cutoff, pseudo_count):
         cat_cols: list of categorical column names to encode.
         cutoff: minimum row count for a category to be kept on its own.
         pseudo_count: smoothing prior strength (0 = raw CTR, no smoothing).
+        engine: "gpu" or "cpu", see `collect_frames`.
 
     Returns:
         (cat_encode, global_mean): cat_encode maps column name to its encoding
@@ -165,13 +225,14 @@ def calc_cat_encode(df, cat_cols, cutoff, pseudo_count):
             "Label",
             cutoff=cutoff,
             pseudo_count=pseudo_count,
+            engine=engine,
         )
-        cat_ctrs, rest_ctr = pl.collect_all([cat_ctrs, rest_ctr])
+        cat_ctrs, rest_ctr = collect_frames([cat_ctrs, rest_ctr], engine)
         cat_encode[col] = pl.concat((cat_ctrs, rest_ctr), how="diagonal")
     return cat_encode, gm
 
 
-def calc_cat_smooth_ctr(df, cols, label_col, cutoff, pseudo_count):
+def calc_cat_smooth_ctr(df, cols, label_col, cutoff, pseudo_count, engine="cpu"):
     """Target-encode a categorical column by its smoothed click-through rate (CTR).
 
     Groups `df` by `cols` and computes the count, clicks and raw CTR of each category.
@@ -186,6 +247,7 @@ def calc_cat_smooth_ctr(df, cols, label_col, cutoff, pseudo_count):
         label_col: binary click label column (0/1).
         cutoff: minimum row count for a category to be kept on its own.
         pseudo_count: prior strength; the number of rows of global-mean CTR blended in.
+        engine: "gpu" or "cpu", used for the global mean, see `collect_frames`.
 
     Returns:
         df_ctr: LazyFrame with one row per kept category and columns `cols`, `count`,
@@ -207,7 +269,8 @@ def calc_cat_smooth_ctr(df, cols, label_col, cutoff, pseudo_count):
 
     df_ctr = df_ctr.filter(pl.col("count") >= cutoff)
 
-    global_mean = df.select(label_col).mean().collect().item(0, 0)
+    [global_mean] = collect_frames([df.select(label_col).mean()], engine)
+    global_mean = global_mean.item(0, 0)
     ctr_smooth = (pl.col("clicks") + global_mean * pseudo_count) / (
         pl.col("count") + pseudo_count
     )
@@ -339,13 +402,13 @@ def build_categorical_enums(
     return enums
 
 
-def get_data_XY(data):
+def get_data_XY(data, engine="cpu"):
     """prepare training data: X is every column except Row/Label, y is Label
 
     X and y must come from the same collect: row order can differ between collects
     (e.g. after a join), which would pair rows with the wrong labels.
     """
-    data = data.drop("Row", strict=False).collect()
+    [data] = collect_frames([data.drop("Row", strict=False)], engine)
     return data.drop("Label"), data.get_column("Label")
 
 
@@ -497,6 +560,7 @@ def train():
     config["cat_order"] = "tree"
     config["cat_cutoff"] = 10
     config["reg_lambda"] = 10
+    config["polars_engine"] = "gpu"  # or "cpu", see collect_frames
 
     config["inputs"] = "all"  # see parse_inputs, e.g. "ints", "ints,C1", "all,counts"
 
@@ -512,7 +576,13 @@ def train():
         config["max_cat_threshold"] = 64
         config["max_cat_to_onehot"] = 4_294_967_295
 
-    not_xgb_keys = ["sample_every", "cat_cutoff", "cat_pseudo_count", "inputs"]
+    not_xgb_keys = [
+        "sample_every",
+        "cat_cutoff",
+        "cat_pseudo_count",
+        "inputs",
+        "polars_engine",
+    ]
     if config["cat_order"] not in ["node", "tree"]:
         not_xgb_keys.append("cat_order")
     with wandb.init(config=config) as _run:

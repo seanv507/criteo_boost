@@ -10,6 +10,75 @@ import criteo_functions as cf
 COUNT_COLS = [f"{col}_count" for col in cf.CAT_COLS]
 
 # ---------------------------------------------------------------------------
+# collect_frames
+# ---------------------------------------------------------------------------
+
+
+def _frames():
+    df = pl.LazyFrame({"a": [1, 2, 3]})
+    return [df.select(pl.col("a").sum()), df.filter(pl.col("a") > 1)]
+
+
+def _check_frames(out):
+    assert [df.to_dict(as_series=False) for df in out] == [{"a": [6]}, {"a": [2, 3]}]
+
+
+@pytest.fixture
+def fake_gpu(monkeypatch):
+    """Stand in for the GPU engine with a CPU one, and count how often it's used."""
+    calls = []
+
+    def fake_gpu_engine():
+        calls.append(1)
+        return "streaming"
+
+    monkeypatch.setattr(cf, "gpu_engine", fake_gpu_engine)
+    return calls
+
+
+def test_collect_frames_cpu_does_not_use_gpu(fake_gpu):
+    _check_frames(cf.collect_frames(_frames(), "cpu"))
+    assert not fake_gpu
+
+
+@pytest.mark.filterwarnings("error")
+def test_collect_frames_gpu_uses_gpu_engine(fake_gpu):
+    _check_frames(cf.collect_frames(_frames(), "gpu"))
+    assert fake_gpu
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        MemoryError("out of GPU memory"),
+        ImportError("no cudf_polars"),
+        RuntimeError("no CUDA device"),
+        pl.exceptions.ComputeError("unsupported operations"),
+    ],
+)
+def test_collect_frames_falls_back_to_cpu_with_warning(monkeypatch, error):
+    def failing_collect(self, **kwargs):
+        raise error
+
+    monkeypatch.setattr(cf, "gpu_engine", lambda: "gpu")
+    monkeypatch.setattr(pl.LazyFrame, "collect", failing_collect)
+    with pytest.warns(RuntimeWarning, match=f"{type(error).__name__}: {error}"):
+        out = cf.collect_frames(_frames(), "gpu")
+    _check_frames(out)
+
+
+def test_collect_frames_still_raises_real_query_errors(fake_gpu):
+    bad = pl.LazyFrame({"a": ["x"]}).select(pl.col("a").cast(pl.Int64))
+    with pytest.raises(pl.exceptions.PolarsError):
+        cf.collect_frames([bad], "gpu")
+
+
+def test_collect_frames_rejects_unknown_engine():
+    with pytest.raises(ValueError, match="cuda"):
+        cf.collect_frames(_frames(), "cuda")
+
+
+# ---------------------------------------------------------------------------
 # create_ctr
 # ---------------------------------------------------------------------------
 
@@ -582,7 +651,8 @@ def _synthetic_split(n_rows, offset=0):
 
 
 @pytest.fixture
-def patched_load_data(monkeypatch):
+def patched_load_data(monkeypatch, fake_gpu):
+    # fake_gpu: get_data uses the GPU by default
     splits = (
         _synthetic_split(6),
         _synthetic_split(3, offset=100),
@@ -688,3 +758,24 @@ def test_get_data_adds_only_the_requested_count_columns(patched_load_data):
     config = {"sample_every": 1, "cat_cutoff": 1, "inputs": "ints,C3_count"}
     for X, _ in cf.get_data(config, Path("some/dir")):
         assert set(X.columns) == EXPECTED_COLS | {"C3_count"}
+
+
+@pytest.mark.parametrize("cat_order", ["target", "tree"])
+def test_get_data_uses_gpu_by_default_unless_set_to_cpu(
+    patched_load_data, fake_gpu, cat_order
+):
+    config = {
+        "sample_every": 1,
+        "cat_cutoff": 1,
+        "cat_pseudo_count": 1,
+        "cat_order": cat_order,
+    }
+    on_cpu = cf.get_data(config | {"polars_engine": "cpu"}, Path("some/dir"))
+    assert not fake_gpu
+
+    by_default = cf.get_data(config, Path("some/dir"))
+    # per column: the global mean, kept categories and "rest"; then each split's X/y
+    assert len(fake_gpu) == 3 * len(cf.CAT_COLS) + 3
+    for (X_cpu, y_cpu), (X, y) in zip(on_cpu, by_default, strict=True):
+        assert_frame_equal(X, X_cpu)
+        assert y.equals(y_cpu)
