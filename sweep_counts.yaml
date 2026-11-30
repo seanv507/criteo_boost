@@ -1,0 +1,53 @@
+# Do category train counts help? Compares the original features ("all") with the
+# original features plus C1_count-C26_count ("all,counts"). Two runs, so use
+# WANDB_AGENT_RUNS=2.
+#
+# tree encoding only: train() sets the options for each cat_order before it reads the
+# sweep's values, so don't sweep cat_order here. Needs the XGBoost fork (cat_order,
+# cat_reg_lambda). The settings are from the best tree run, vten3efq.
+name: counts-vs-all-tree
+method: grid
+metric:
+  name: validation_1-logloss
+  goal: minimize
+parameters:
+  inputs:
+    values: ["all", "all,counts"]
+
+  # data
+  sample_every:
+    value: 1
+  cat_cutoff:
+    value: 100
+  polars_engine:
+    value: cpu  # for tree, the final data step can't run on the GPU anyway
+
+  # categoricals
+  cat_order:
+    value: tree
+  cat_reg_lambda:
+    value: 100
+  max_cat_threshold:
+    value: 1000000
+  max_cat_to_onehot:
+    value: 10
+
+  # trees
+  n_estimators:
+    value: 1000  # an upper limit, training stops early
+  early_stopping_rounds:
+    value: 10
+  learning_rate:
+    value: 0.05
+  max_depth:
+    value: 60
+  max_bin:
+    value: 256
+  gamma:
+    value: 10  # same as min_split_loss, so don't set both
+  min_child_weight:
+    value: 1
+  reg_lambda:
+    value: 10
+  subsample:
+    value: 1.0
