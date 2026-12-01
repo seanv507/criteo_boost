@@ -27,30 +27,39 @@ The very bad validation log loss (above 0.466) of Node level categorical encodin
 
 Over this range, we were able to build trees with all these models. As can be seen tree level encoding was best followed by node, followed by one hot encoding. Target encoding has few results plotted, because most of our target encoding experiments were performed with downsampled data.
 
+**XGBoost versions and tree limits** (at `cat_cutoff=100`, see [Config settings](#config-settings)):
+- The tree and node runs used 3.5.0-dev builds of our XGBoost fork. The fork commits weren't recorded.
+- The table has two one-hot runs. `3a081avp` (0.4509) used stock XGBoost 3.4.1. `5jj5lt1s` (0.4453, the value in the heading) used a 3.5.0-dev build of the fork. One-hot is ahead of node with `5jj5lt1s`, but behind it with `3a081avp`.
+- Both one-hot runs had their best round on the last tree allowed (200 and 1000 trees), so more trees would probably lower their log loss. The tree and node runs each continued for 10 rounds after their best one, as expected with early stopping.
+- A later one-hot run on a 3.5.0-dev build of the fork (`prxfsoqe`, `learning_rate=0.15`, `reg_lambda=10`) reached 0.4443. It continued for 10 rounds after its best one (933), so it doesn't seem to have been cut short by its tree limit.
+- The runs also differ in learning rate, regularisation and device, so the differences in log loss don't come only from the encoding.
+
 ## Target encoding results on downsampled data
 
 In the chart below we plot validation log loss against the `sample_every` for different cat_cutoffs on a log-log scale. As can be seen, the error drops as both sample_every and cat_cutoff are reduced. Extrapolating 
 <img width="933" height="864" alt="target_encoding_sample_every_cat_cutoff" src="https://github.com/user-attachments/assets/92dda4b2-7fd3-41d7-a805-ef8a8a69a586" /> Extrapolating from the graph, we might expect target encoding to outperform Node and OHE at approx 0.446 at a cat_cutoff of 100 and no downsampling (`sample_every=1`).
 
 ## Config settings
-| variable                       | vten3efq                     | c6b0b3nz                     | 3a081avp            |
-|--------------------------------|------------------------------|------------------------------|---------------------|
-| config.cat_order_fix           | tree                         | node                         | ohe                 |
-| config.cat_cutoff              | 100                          | 100                          | 100                 |
-| project                        | criteo_boost_gpu_categorical | criteo_boost_gpu_categorical | criteo_boost_ohe    |
-| config.sample_every            | 1                            | 1                            | 1                   |
-| config.subsample               | 1.0                          | 1.0                          | 1.0                 |
-| config.n_estimators_est        | 600                          | 300                          | 200                 |
-| config.max_bin                 | 256                          | 256                          | 256                 |
-| config.max_depth               | 60                           | 60                           | 60                  |
-| config.min_split_loss          | 10.0                         | 10.0                         | 10.0                |
-| config.reg_lambda              | 10                           | 38400                        | 0                   |
-| config.learning_rate           | 0.0500000007                 | 0.075000003                  | 0.200000003         |
-| config.min_child_weight        | 1.0                          | 10.0                         | 1.0                 |
-| config.cat_reg_lambda          | 100                          | 25                           | null                |
-| config.cat_pseudo_count        | 16                           | 16                           | 16                  |
-| config.max_cat_threshold       | 1000000                      | 1000000                      | 64                  |
-| config.max_cat_to_onehot       | 10                           | 10                           | 4294967295          |
-| summary_metrics.best_iteration | 294                          | 251                          | 199                 |
-| summary_metrics.epoch          | 304                          | 261                          | 199                 |
-| validation log loss            | 0.44198237045074346          | 0.44852812342223497          | 0.45092605074493886 |
+| variable                       | vten3efq                     | c6b0b3nz                     | 3a081avp            | 5jj5lt1s                 |
+|--------------------------------|------------------------------|------------------------------|---------------------|--------------------------|
+| config.cat_order_fix           | tree                         | node                         | ohe                 | ohe                      |
+| config.cat_cutoff              | 100                          | 100                          | 100                 | 100                      |
+| project                        | criteo_boost_gpu_categorical | criteo_boost_gpu_categorical | criteo_boost_ohe    | criteo_boost_categorical |
+| XGBoost version                | fork 3.5.0-dev               | fork 3.5.0-dev               | stock 3.4.1         | fork 3.5.0-dev           |
+| device                         | cpu                          | cuda:0                       | cuda:0              | cpu                      |
+| config.sample_every            | 1                            | 1                            | 1                   | 1                        |
+| config.subsample               | 1.0                          | 1.0                          | 1.0                 | 1.0                      |
+| config.n_estimators_est        | 600                          | 300                          | 200                 | 1000                     |
+| config.max_bin                 | 256                          | 256                          | 256                 | 256                      |
+| config.max_depth               | 60                           | 60                           | 60                  | 60                       |
+| config.min_split_loss          | 10.0                         | 10.0                         | 10.0                | 10.0                     |
+| config.reg_lambda              | 10                           | 38400                        | 0                   | 0                        |
+| config.learning_rate           | 0.0500000007                 | 0.075000003                  | 0.200000003         | 0.100000001              |
+| config.min_child_weight        | 1.0                          | 10.0                         | 1.0                 | 1.0                      |
+| config.cat_reg_lambda          | 100                          | 25                           | null                | 0                        |
+| config.cat_pseudo_count        | 16                           | 16                           | 16                  | 16                       |
+| config.max_cat_threshold       | 1000000                      | 1000000                      | 64                  | 64                       |
+| config.max_cat_to_onehot       | 10                           | 10                           | 4294967295          | 4294967295               |
+| summary_metrics.best_iteration | 294                          | 251                          | 199                 | 999                      |
+| summary_metrics.epoch          | 304                          | 261                          | 199                 | 999                      |
+| validation log loss            | 0.44198237045074346          | 0.44852812342223497          | 0.45092605074493886 | 0.44530356985335307      |
