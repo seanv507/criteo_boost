@@ -429,7 +429,7 @@ requires-dist = [
     { name = "vl-convert-python", specifier = ">=1.9.0.post1" },
     { name = "wandb", specifier = ">=0.31" },
     { name = "wandb-workspaces", specifier = ">=0.4.5" },
-    { name = "xgboost", specifier = ">=3.3.0" },
+    { name = "xgboost", url = "https://github.com/seanv507/runpod_docker/releases/download/xgboost-3.5.0.dev0-gff12aef2f/xgboost-3.5.0.dev0%2Bgff12aef2f-py3-none-manylinux_2_28_x86_64.whl" },
     { name = "xlsxwriter", specifier = ">=3.2.9" },
 ]
 
@@ -1835,12 +1835,12 @@ wheels = [
 ]
 
 [[package]]
-name = "nvidia-nccl-cu12"
+name = "nvidia-nccl-cu13"
 version = "2.30.7"
 source = { registry = "https://pypi.org/simple" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8f/8c/554bb020501d6c04ad8127d83f728137f8f9123f991666efbdcf9095a221/nvidia_nccl_cu12-2.30.7-py3-none-manylinux_2_18_aarch64.whl", hash = "sha256:03ecd776fd1d58fd2c9a0a687dcf8db9ecd0057382dba646fa3d65786d4a9ea1", size = 303277471, upload-time = "2026-06-09T03:24:16.327Z" },
-    { url = "https://files.pythonhosted.org/packages/50/32/e7ffa9c324ae260e5dbb4af2cd557bf7a8d155c8ac7b79a785fe1796fb92/nvidia_nccl_cu12-2.30.7-py3-none-manylinux_2_18_x86_64.whl", hash = "sha256:8ce1b8213f61f2bfac132e6df890af6450b77cbd140c6ce4e98cb0c2d8e678c9", size = 303361239, upload-time = "2026-06-09T03:24:53.816Z" },
+    { url = "https://files.pythonhosted.org/packages/d1/21/a73174c6157101bdf1ffc22b517f76ff0082613989dd9bc8f43e8034caac/nvidia_nccl_cu13-2.30.7-py3-none-manylinux_2_18_aarch64.whl", hash = "sha256:ca786ffa5a647c75d4d1f5cc72a6c4f537947e2ba8823d7c8aaf768e7a7b9f77", size = 215983881, upload-time = "2026-06-09T03:23:15.633Z" },
+    { url = "https://files.pythonhosted.org/packages/3f/34/c500f90c7ae641b8e0f98965b36b8a7ac79cc8b296e8d251fe3eb592ee54/nvidia_nccl_cu13-2.30.7-py3-none-manylinux_2_18_x86_64.whl", hash = "sha256:cefa7fdb9710efd0f39c5f1be1d61ff6fc9a996c451265bd7fbdcf9455ed4b50", size = 215965170, upload-time = "2026-06-09T03:23:39.73Z" },
 ]
 
 [[package]]
@@ -3082,21 +3082,34 @@ wheels = [
 
 [[package]]
 name = "xgboost"
-version = "3.3.0"
-source = { registry = "https://pypi.org/simple" }
+version = "3.5.0.dev0+gff12aef2f"
+source = { url = "https://github.com/seanv507/runpod_docker/releases/download/xgboost-3.5.0.dev0-gff12aef2f/xgboost-3.5.0.dev0%2Bgff12aef2f-py3-none-manylinux_2_28_x86_64.whl" }
 dependencies = [
     { name = "numpy" },
-    { name = "nvidia-nccl-cu12", marker = "sys_platform == 'linux'" },
+    { name = "nvidia-nccl-cu13", marker = "sys_platform == 'linux'" },
     { name = "scipy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/fd/41/846d4de2b8fc694073fd3ac5052caf68caa1ea11cb7fa32d7ad9c049b232/xgboost-3.3.0.tar.gz", hash = "sha256:58bcb8a4cace648cdab7b94fa4f16d2c9ff26d90dd4d26907168106fa06d8746", size = 1224702, upload-time = "2026-06-17T21:26:50.846Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/fc/72/3b68983c0215ef65d48e9eeb1f168c3c6e3d62a61ece605de3209c79cae1/xgboost-3.3.0-py3-none-macosx_10_15_x86_64.whl", hash = "sha256:07688a377046b8640897b62421150bf73c6cc7101823474ec6ad08b93290f587", size = 2553505, upload-time = "2026-06-17T21:21:32.146Z" },
-    { url = "https://files.pythonhosted.org/packages/c9/62/b49e756822b29909d0c95ed334662dc6c7c81a99ec6bc10dc18e69f3d6e7/xgboost-3.3.0-py3-none-macosx_12_0_arm64.whl", hash = "sha256:af7cea10f418b7c251ddc8da440f57bdab2990b5fc9f74a35a92b0f150ea287d", size = 2376040, upload-time = "2026-06-17T21:22:01.981Z" },
-    { url = "https://files.pythonhosted.org/packages/47/3a/a0adcd1ee28f525bd5c9dc3ebe78a7599bf97c22866d6449f967b829e338/xgboost-3.3.0-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:624a83aeb1e7ba081719795db179f4ce6fff12e79de05cd9baf15ee48fd22f0e", size = 98180629, upload-time = "2026-06-17T21:24:00.804Z" },
-    { url = "https://files.pythonhosted.org/packages/47/1f/8b3e578cfd8e3bcdb4374e2bbe0b40b4e5320accb5cbdcf535ecc512eb5c/xgboost-3.3.0-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:f59edaf28eccd1c519788607c72ed907ee6cedfa933d706620bc1612d24b354e", size = 98716607, upload-time = "2026-06-17T21:26:21.058Z" },
-    { url = "https://files.pythonhosted.org/packages/07/6b/087fd5d28fdbb90d385c50ee9308a820241b82feebdf42e72e19a48e4b32/xgboost-3.3.0-py3-none-win_amd64.whl", hash = "sha256:b06057f6a018fc04e6b3e0c15568ca636b8151a5b5f333478e500fcaf4fc7594", size = 69522696, upload-time = "2026-06-17T21:20:53.707Z" },
+    { url = "https://github.com/seanv507/runpod_docker/releases/download/xgboost-3.5.0.dev0-gff12aef2f/xgboost-3.5.0.dev0%2Bgff12aef2f-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:c4e9269f3414aabafd72860ea8ccaadeccebe408a9ecb9659b92068f432c5873" },
 ]
+
+[package.metadata]
+requires-dist = [
+    { name = "cloudpickle", marker = "extra == 'pyspark'" },
+    { name = "dask", marker = "extra == 'dask'" },
+    { name = "distributed", marker = "extra == 'dask'" },
+    { name = "graphviz", marker = "extra == 'plotting'" },
+    { name = "matplotlib", marker = "extra == 'plotting'" },
+    { name = "numpy" },
+    { name = "nvidia-nccl-cu13", marker = "sys_platform == 'linux'" },
+    { name = "pandas", marker = "extra == 'dask'" },
+    { name = "pandas", marker = "extra == 'pandas'", specifier = ">=1.2" },
+    { name = "pyspark", marker = "extra == 'pyspark'", specifier = ">=4.0" },
+    { name = "scikit-learn", marker = "extra == 'pyspark'" },
+    { name = "scikit-learn", marker = "extra == 'scikit-learn'" },
+    { name = "scipy" },
+]
+provides-extras = ["pandas", "scikit-learn", "dask", "plotting", "pyspark"]
 
 [[package]]
 name = "xlsxwriter"

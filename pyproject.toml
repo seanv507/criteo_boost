@@ -63,6 +63,9 @@ url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple"
 explicit = true
 
 [tool.uv.sources]
+# CUDA 13.2 build of the fork (seanv507/xgboost), released by seanv507/runpod_docker.
+# It also works on the CPU. Keep the URL the same as in runpod_docker's image/pyproject.toml.
+xgboost = { url = "https://github.com/seanv507/runpod_docker/releases/download/xgboost-3.5.0.dev0-gff12aef2f/xgboost-3.5.0.dev0%2Bgff12aef2f-py3-none-manylinux_2_28_x86_64.whl" }
 cudf-polars-cu13 = { index = "rapids-nightly" }
 cudf-streaming-cu13 = { index = "rapids-nightly" }
 kvikio-cu13 = { index = "rapids-nightly" }

@@ -57,6 +57,10 @@ listed in both `constraint-dependencies` and `[tool.uv.sources]` (see the commen
   engine keeps a memory pool (2.7 of 4 GB on an RTX 2050) that XGBoost then can't use.
 - Enum casts don't run on the GPU, so for the enum modes the final `get_data_XY`
   collect always falls back to the CPU. Only the category statistics use the GPU.
+- Plain `engine="gpu"` uses the streaming engine. On a RunPod host with two NUMA nodes
+  and the GPU on node 1, it failed with `No GPUs found on current NUMA node 0`.
+  `gpu_engine()` isn't affected, because it uses `executor="in-memory"`. Setting
+  `device` isn't expected to help.
 - With plain `engine="gpu"`, unsupported queries fall back to the CPU silently. To check
   that a query runs on the GPU, use `engine=pl.GPUEngine(raise_on_fail=True)`.
 - `uv.lock` pins exact nightly builds. If one is no longer on the index, `uv sync`
@@ -65,9 +69,32 @@ listed in both `constraint-dependencies` and `[tool.uv.sources]` (see the commen
 - When a stable release supports polars 2, switch to it and remove the RAPIDS entries
   from `[tool.uv]`, the index and `[tool.uv.sources]`.
 
-To build the custom GPU-enabled XGBoost fork used for some experiments
-(`seanv507/xgboost`), see `xgboost_build.md` (clone recursively, `uv pip install -e .`
-in `python-package/`, then `cmake -GNinja` + `ninja` for the C++ side).
+**XGBoost** is the fork (`seanv507/xgboost`), installed from a prebuilt CUDA 13.2 wheel
+whose URL is in `[tool.uv.sources]`. The same wheel works with `device="cuda"` and
+`device="cpu"`, on x86_64 Linux with glibc 2.28 or newer. `xgb.__version__` includes
+the fork commit, e.g. `3.5.0-dev+gff12aef2f`.
+- The wheel is built and released by `seanv507/runpod_docker` (`~/projects/runpod_docker`),
+  whose RunPod image uses the same wheel. In a container from that image, run
+  `python criteo_functions.py`, not `uv run`, which would create a second environment.
+- For a new fork commit: push it, run the XGBoost wheel workflow in `runpod_docker`
+  (it publishes a release) and run its `wheel/smoke_test.py --device cuda` on the new
+  wheel. Then put the new URL in both `pyproject.toml` here and `image/pyproject.toml`
+  there, run `uv lock` in both projects, compare the two lockfiles, test, and build a
+  new image tag. Never replace a released wheel: the lockfiles store its hash.
+- Keep shared packages at the same version in both lockfiles. `nvidia-nccl-cu13` is at
+  2.30.7 to match image 0.2.0; to change one package, use `uv lock --upgrade-package
+  <name>==<version>`.
+- `uv sync` removes packages that aren't in the lockfile (e.g. `ipydatagrid`). Use
+  `uv sync --inexact` to keep them. When moving an old environment from stock XGBoost,
+  run `uv pip uninstall nvidia-nccl-cu12` first. `--inexact` would keep it, and it
+  installs to the same `nvidia/nccl` folder as `nvidia-nccl-cu13`.
+- **Don't compare results with stock XGBoost runs.** Stock ignores `cat_order` and
+  `cat_reg_lambda` (it only warns), and the fork includes upstream's change to one-hot
+  encoding as the categorical default. Rerun the baselines. W&B's `requirements.txt`
+  shows each run's version. A check of up to 3 recent runs per project (2026-12-01)
+  found stock 3.4.1 in `criteo_boost_ohe` and `criteo_boost_enum`, 3.2.0–3.3.0 in the
+  July projects, and mostly `3.5.0.dev0` in later ones. `3.5.0.dev0` has no commit, so
+  it doesn't show which build was used.
 
 ## Architecture
 
@@ -201,7 +228,8 @@ merged into `tree_analysis.py`. What that session established:
   leaf_value`, plus `categories` (before `split`) if requested. On the depth-60 test it ran
   in 2.7 s against 8.6 s for `trees_to_dataframe`, with identical results. If even that
   is too much memory, reduce each chunk to per-depth summaries instead of keeping rows.
-- **Categorical splits (checked in this repo, xgboost 3.3.0).** On categorical split
+- **Categorical splits (checked in this repo with xgboost 3.3.0; the tests also pass
+  on the 3.5.0-dev fork).** On categorical split
   nodes (`is_categorical`), `categories` holds the integer codes sent to the **right**
   child; the rest go left. It's off by default (`include_categories=False`, on both
   `tree_node_stats` and `get_tree_statistics_fast`): on a 544k-node Criteo model it held
